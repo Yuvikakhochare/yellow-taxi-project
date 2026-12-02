@@ -10,7 +10,7 @@ import csv
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-DB_PATH = os.path.join(BASE_DIR, "data", "yellow_taxi.duckdb")
+DB_PATH = os.path.join(BASE_DIR, "data", "yellow_taxi_2025.duckdb")
 
 OUTPUT_DIR = os.path.join(BASE_DIR, "logs")
 
@@ -48,7 +48,7 @@ WITH trip_metrics AS (
 
         AVG(fare_amount) AS average_fare,
 
-        AVG(duration_minutes) AS average_duration_minutes
+        AVG(trip_duration_minutes) AS average_trip_duration_minutes
 
     FROM client_in_scope_trips
 ),
@@ -74,7 +74,7 @@ zone_hours AS (
 duration_total AS (
 
     SELECT
-        SUM(duration_minutes) AS total_duration_minutes
+        SUM(trip_duration_minutes) AS total_trip_duration_minutes
 
     FROM client_in_scope_trips
 )
@@ -85,15 +85,15 @@ SELECT
     t.revenue_without_tolls_surcharges,
     t.revenue_with_tolls_surcharges,
     t.average_fare,
-    t.average_duration_minutes,
+    t.average_trip_duration_minutes,
 
-    d.total_duration_minutes,
+    d.total_trip_duration_minutes,
 
     z.active_zone_hours,
 
     CASE
         WHEN z.active_zone_hours > 0
-        THEN d.total_duration_minutes /
+        THEN d.total_trip_duration_minutes /
              (z.active_zone_hours * 60.0)
         ELSE NULL
     END AS utilisation_proxy
@@ -125,3 +125,4 @@ print("==============================================")
 print(f"\nOutput saved to: {output_file}")
 
 con.close()
+

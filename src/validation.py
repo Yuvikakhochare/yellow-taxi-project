@@ -1,77 +1,122 @@
 
-from pathlib import Path
-from datetime import datetime
+import os
 import duckdb
 
-# Project paths
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = PROJECT_DIR / "data" / "yellow_taxi.duckdb"
-LOG_DIR = PROJECT_DIR / "logs"
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.path.join(BASE_DIR, "data", "yellow_taxi_2025.duckdb")
+OUTPUT_DIR = os.path.join(BASE_DIR, "logs")
 
-# Create logs folder if it does not exist
-LOG_DIR.mkdir(exist_ok=True)
+os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Connect to DuckDB
-con = duckdb.connect(str(DB_PATH))
+con = duckdb.connect(DB_PATH, read_only=True)
 
 try:
-    # 1. Monthly validation report
+    # 1. Monthly client-scope validation report
     monthly_report = con.execute("""
-        SELECT *
-        FROM monthly_validation_log
+        SELECT
+            month,
+            source_rows,
+            in_scope_rows,
+            out_of_scope_rows,
+            long_trip_out_of_scope_count,
+            reconciliation_difference
+        FROM client_scope_run_log
         ORDER BY month
-    """).df()
+    """).fetchdf()
 
-    monthly_report.to_csv(
-        LOG_DIR / "monthly_validation_log.csv",
-        index=False
+    monthly_path = os.path.join(
+        OUTPUT_DIR, "monthly_validation_log.csv"
     )
+    monthly_report.to_csv(monthly_path, index=False)
 
-    # 2. Quarantine reason summary
+    # 2. Invalid-record reason summary
     reason_report = con.execute("""
-        SELECT reason_code, COUNT(*) AS rejected_records
-        FROM quarantined_trips
-        GROUP BY reason_code
-        ORDER BY rejected_records DESC
-    """).df()
+        SELECT
+            reason_code,
+            excluded_records
+        FROM client_scope_reason_summary
+        ORDER BY excluded_records DESC
+    """).fetchdf()
 
-    reason_report.to_csv(
-        LOG_DIR / "quarantine_reason_summary.csv",
-        index=False
+    reason_path = os.path.join(
+        OUTPUT_DIR, "invalid_reason_summary.csv"
     )
+    reason_report.to_csv(reason_path, index=False)
 
     # 3. Overall validation summary
-    summary = con.execute("""
+    overall = con.execute("""
         SELECT
-            COUNT(*) AS total_records,
-            COUNT(*) FILTER (
-                WHERE validation_status = 'LOADED'
-            ) AS accepted_records,
-            COUNT(*) FILTER (
-                WHERE validation_status = 'QUARANTINED'
-            ) AS quarantined_records
-        FROM validated_trips
+            total_raw_rows,
+            invalid_rows,
+            in_scope_rows,
+            out_of_scope_rows,
+            reconciled_rows
+        FROM client_scope_summary
     """).fetchone()
 
-    total, accepted, quarantined = summary
+    total_raw, invalid, in_scope, out_scope, reconciled = overall
 
-    # 4. Save text log
-    log_file = LOG_DIR / "validation_summary.txt"
+    long_trip_total = int(
+        monthly_report["long_trip_out_of_scope_count"].sum()
+    )
 
-    with open(log_file, "w", encoding="utf-8") as file:
-        file.write("YELLOW TAXI DATA VALIDATION REPORT\n")
-        file.write("=" * 40 + "\n")
-        file.write(f"Generated: {datetime.now()}\n\n")
-        file.write(f"Total records: {total}\n")
-        file.write(f"Accepted records: {accepted}\n")
-        file.write(f"Quarantined records: {quarantined}\n")
-        file.write(f"Reconciliation difference: {total - accepted - quarantined}\n")
+    reconciliation_ok = (
+        total_raw == invalid + in_scope + out_scope
+        and total_raw == reconciled
+        and (monthly_report["reconciliation_difference"] == 0).all()
+    )
 
-    print("VALIDATION LOGS GENERATED SUCCESSFULLY!")
-    print("Files saved in:", LOG_DIR)
-    print("1. monthly_validation_log.csv")
-    print("2. quarantine_reason_summary.csv")
-    print("3. validation_summary.txt")
+    summary_path = os.path.join(
+        OUTPUT_DIR, "validation_summary.txt"
+    )
+
+    with open(summary_path, "w", encoding="utf-8") as file:
+        file.write("MARROWGATE PEDAL LINK - VALIDATION SUMMARY\n")
+        file.write("=" * 48 + "\n\n")
+
+        file.write(f"Total raw records: {total_raw:,}\n")
+        file.write(f"Invalid records: {invalid:,}\n")
+        file.write(f"In-scope trips: {in_scope:,}\n")
+        file.write(f"Out-of-scope trips: {out_scope:,}\n")
+        file.write(
+            f"Long trips excluded (scope rule): {long_trip_total:,}\n"
+        )
+        file.write(f"Reconciled records: {reconciled:,}\n\n")
+
+        file.write(
+            f"Overall reconciliation: "
+            f"{'PASS' if reconciliation_ok else 'FAIL'}\n"
+        )
+
+        file.write("\nINVALID RECORD REASONS\n")
+        file.write("-" * 30 + "\n")
+
+        for _, row in reason_report.iterrows():
+            file.write(
+                f"{row['reason_code']}: "
+                f"{int(row['excluded_records']):,}\n"
+            )
+
+    print("\n" + "=" * 48)
+    print("CLIENT SCOPE VALIDATION REPORT")
+    print("=" * 48)
+
+    print(f"Total raw records: {total_raw:,}")
+    print(f"Invalid records: {invalid:,}")
+    print(f"In-scope trips: {in_scope:,}")
+    print(f"Out-of-scope trips: {out_scope:,}")
+    print(f"Long trips excluded: {long_trip_total:,}")
+    print(f"Reconciliation: {'PASS' if reconciliation_ok else 'FAIL'}")
+
+    print("\nFiles saved:")
+    print(monthly_path)
+    print(reason_path)
+    print(summary_path)
+
+    if not reconciliation_ok:
+        raise ValueError("Validation reconciliation failed.")
+
+    print("\nVALIDATION COMPLETED SUCCESSFULLY!")
 
 finally:
     con.close()
