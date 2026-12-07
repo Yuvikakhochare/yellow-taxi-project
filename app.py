@@ -44,53 +44,83 @@ def get_connection(db_path):
 
 
 def table_exists(con, table):
-    result = con.execute(
-        """
-        SELECT COUNT(*)
-        FROM information_schema.tables
-        WHERE table_name = ?
-        """,
-        [table]
-    ).fetchone()
+    cursor = con.cursor()
 
-    return result[0] > 0
+    try:
+        result = cursor.execute(
+            """
+            SELECT COUNT(*)
+            FROM information_schema.tables
+            WHERE table_name = ?
+            """,
+            [table]
+        ).fetchone()
+
+        return result[0] > 0
+
+    finally:
+        cursor.close()
 
 
 def get_columns(con, table):
     if not table_exists(con, table):
         return []
 
-    result = con.execute(
-        """
-        SELECT column_name
-        FROM information_schema.columns
-        WHERE table_name = ?
-        """,
-        [table]
-    ).fetchall()
+    cursor = con.cursor()
 
-    return [row[0] for row in result]
+    try:
+        result = cursor.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_name = ?
+            """,
+            [table]
+        ).fetchall()
 
+        return [row[0] for row in result]
 
-def find_column(columns, candidates):
-    lookup = {c.lower(): c for c in columns}
-
-    for candidate in candidates:
-        if candidate.lower() in lookup:
-            return lookup[candidate.lower()]
-
-    return None
-
-
-def quote(name):
-    return '"' + name.replace('"', '""') + '"'
+    finally:
+        cursor.close()
 
 
 def query_df(con, sql, params=None):
-    return con.execute(
-        sql,
-        params or []
-    ).df()
+    cursor = con.cursor()
+
+    try:
+        return cursor.execute(
+            sql,
+            params or []
+        ).df()
+
+    finally:
+        cursor.close()
+
+
+def query_one(con, sql, params=None):
+    cursor = con.cursor()
+
+    try:
+        return cursor.execute(
+            sql,
+            params or []
+        ).fetchone()
+
+    finally:
+        cursor.close()
+
+
+def query_all(con, sql, params=None):
+    cursor = con.cursor()
+
+    try:
+        return cursor.execute(
+            sql,
+            params or []
+        ).fetchall()
+
+    finally:
+        cursor.close()
 
 
 def money(value):
@@ -98,6 +128,23 @@ def money(value):
         return "N/A"
 
     return f"${value:,.2f}"
+
+
+def find_column(columns, candidates):
+    """Return the actual column name matching one of the candidates."""
+    column_lookup = {str(column).lower(): column for column in columns}
+
+    for candidate in candidates:
+        match = column_lookup.get(str(candidate).lower())
+        if match is not None:
+            return match
+
+    return None
+
+
+def quote(identifier):
+    """Safely quote a DuckDB table or column identifier."""
+    return '"' + str(identifier).replace('"', '""') + '"'
 
 
 # --------------------------------------------------
@@ -210,7 +257,7 @@ if not pickup_ts:
 # ZONE DIMENSION
 # --------------------------------------------------
 
-ZONE_TABLE = "dim_zones"
+ZONE_TABLE = "raw_zone_lookup"
 
 zone_cols = get_columns(
     con,
@@ -251,14 +298,15 @@ else:
 # DATE FILTERS
 # --------------------------------------------------
 
-date_bounds = con.execute(
+date_bounds = query_one(
+    con,
     f"""
     SELECT
         MIN(CAST({quote(pickup_ts)} AS DATE)),
         MAX(CAST({quote(pickup_ts)} AS DATE))
     FROM {quote(TRIP_TABLE)}
     """
-).fetchone()
+)
 
 if not date_bounds or date_bounds[0] is None:
     st.warning("No trips found in the database.")
@@ -289,7 +337,8 @@ selected_zone = -1
 
 if zone_available:
 
-    zones = con.execute(
+    zones = query_all(
+        con,
         f"""
         SELECT DISTINCT
             z.{quote(zone_id)},
@@ -299,7 +348,7 @@ if zone_available:
         ON z.{quote(zone_id)} = t.{quote(pickup_zone)}
         ORDER BY 2
         """
-    ).fetchall()
+    )
 
     zone_options = {
         int(row[0]): str(row[1])
@@ -386,7 +435,8 @@ if page == "Executive Overview":
 
     st.header("Executive Overview")
 
-    total_trips = con.execute(
+    total_trips = query_one(
+        con,
         f"""
         SELECT COUNT(*)
         FROM {quote(TRIP_TABLE)} t
@@ -394,13 +444,13 @@ if page == "Executive Overview":
         WHERE {where_sql}
         """,
         params
-    ).fetchone()[0]
+    )[0]
 
     total_revenue = None
 
     if amount_col:
-
-        total_revenue = con.execute(
+        total_revenue = query_one(
+            con,
             f"""
             SELECT SUM(t.{quote(amount_col)})
             FROM {quote(TRIP_TABLE)} t
@@ -408,13 +458,13 @@ if page == "Executive Overview":
             WHERE {where_sql}
             """,
             params
-        ).fetchone()[0]
+        )[0]
 
     average_fare = None
 
     if fare_col:
-
-        average_fare = con.execute(
+        average_fare = query_one(
+            con,
             f"""
             SELECT AVG(t.{quote(fare_col)})
             FROM {quote(TRIP_TABLE)} t
@@ -422,13 +472,13 @@ if page == "Executive Overview":
             WHERE {where_sql}
             """,
             params
-        ).fetchone()[0]
+        )[0]
 
     average_duration = None
 
     if duration_col:
-
-        average_duration = con.execute(
+        average_duration = query_one(
+            con,
             f"""
             SELECT AVG(t.{quote(duration_col)})
             FROM {quote(TRIP_TABLE)} t
@@ -436,7 +486,7 @@ if page == "Executive Overview":
             WHERE {where_sql}
             """,
             params
-        ).fetchone()[0]
+        )[0]
 
     col1, col2, col3, col4 = st.columns(4)
 
@@ -488,7 +538,7 @@ if page == "Executive Overview":
                 y="trips",
                 title="Daily Trip Demand"
             ),
-            use_container_width=True
+            width="stretch"
         )
 
 
@@ -569,11 +619,12 @@ elif page == "Demand Analysis":
                 y="trips",
                 title="Demand by Day of Week"
             ),
-            use_container_width=True
+            width="stretch"
         )
 
 
 # --------------------------------------------------
+
 # ZONE ANALYSIS
 # --------------------------------------------------
 
@@ -585,7 +636,7 @@ elif page == "Zone Analysis":
 
         st.warning(
             "Zone information could not be identified "
-            "from dim_zones."
+            "from raw_zone_lookup."
         )
 
         st.write("Detected zone columns:", zone_cols)
@@ -614,7 +665,7 @@ elif page == "Zone Analysis":
 
             st.dataframe(
                 zones,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True
             )
 
@@ -630,7 +681,7 @@ elif page == "Zone Analysis":
                     orientation="h",
                     title="Top 20 Pickup Zones"
                 ),
-                use_container_width=True
+                width="stretch"
             )
 
         if selected_zone != -1:
@@ -662,11 +713,86 @@ elif page == "Zone Analysis":
                         markers=True,
                         title="Hourly Demand for Selected Zone"
                     ),
-                    use_container_width=True
+                    width="stretch"
                 )
 
+        # NIGHT DEMAND ANALYSIS: 22:00 TO 05:59
 
-# --------------------------------------------------
+        st.divider()
+        st.subheader("Night Demand by Pickup Zone")
+        st.caption(
+            "Night band: 22:00?05:59. "
+            "The selected date range and pickup-zone filter apply here."
+        )
+
+        night_demand = query_df(
+            con,
+            f"""
+            SELECT
+                COALESCE(
+                    z.{quote(zone_name)},
+                    'Unknown'
+                ) AS pickup_zone,
+                COUNT(*) AS night_trips
+            FROM {quote(TRIP_TABLE)} t
+            {zone_join}
+            WHERE
+                ({where_sql})
+                AND (
+                    EXTRACT(
+                        HOUR FROM t.{quote(pickup_ts)}
+                    ) >= 22
+                    OR
+                    EXTRACT(
+                        HOUR FROM t.{quote(pickup_ts)}
+                    ) < 6
+                )
+            GROUP BY 1
+            ORDER BY night_trips DESC
+            """,
+            params
+        )
+
+        if not night_demand.empty:
+
+            total_night_trips = int(
+                night_demand["night_trips"].sum()
+            )
+
+            st.metric(
+                "Total Night Trips",
+                f"{total_night_trips:,}"
+            )
+
+            top_night_zones = (
+                night_demand.head(15)
+                .sort_values("night_trips")
+            )
+
+            st.plotly_chart(
+                px.bar(
+                    top_night_zones,
+                    x="night_trips",
+                    y="pickup_zone",
+                    orientation="h",
+                    title="Top 15 Night-Demand Pickup Zones"
+                ),
+                width="stretch"
+            )
+
+            st.dataframe(
+                night_demand.head(15),
+                width="stretch",
+                hide_index=True
+            )
+
+        else:
+            st.info(
+                "No night trips found for the selected dates and zone."
+            )
+
+
+
 # REVENUE ANALYSIS - CR1
 # --------------------------------------------------
 
@@ -674,53 +800,64 @@ elif page == "Revenue Analysis":
 
     st.header("Revenue Analysis — CR-1")
 
-    if not amount_col:
+    required_revenue_columns = [
+        "fare_amount",
+        "tip_amount",
+        "tolls_amount",
+        "extra",
+        "mta_tax",
+        "improvement_surcharge",
+        "congestion_surcharge",
+        "Airport_fee",
+        "cbd_congestion_fee"
+    ]
 
-        st.warning(
-            "total_amount column not found."
+    missing_columns = [
+        c for c in required_revenue_columns
+        if c not in trip_cols
+    ]
+
+    if missing_columns:
+
+        st.error(
+            "Revenue calculation cannot run. "
+            f"Missing columns: {', '.join(missing_columns)}"
         )
 
     else:
 
-        surcharge_columns = [
-            "tolls_amount",
-            "extra",
-            "mta_tax",
-            "improvement_surcharge",
-            "congestion_surcharge",
-            "Airport_fee",
-            "cbd_congestion_fee"
-        ]
+        # CR-1 revenue definitions
+        revenue_excluding_expression = """
+            COALESCE(t.fare_amount, 0)
+            + COALESCE(t.tip_amount, 0)
+        """
 
-        available_surcharges = [
-            c for c in surcharge_columns
-            if c in trip_cols
-        ]
+        revenue_including_expression = """
+            COALESCE(t.fare_amount, 0)
+            + COALESCE(t.tip_amount, 0)
+            + COALESCE(t.tolls_amount, 0)
+            + COALESCE(t.extra, 0)
+            + COALESCE(t.mta_tax, 0)
+            + COALESCE(t.improvement_surcharge, 0)
+            + COALESCE(t.congestion_surcharge, 0)
+            + COALESCE(t.Airport_fee, 0)
+            + COALESCE(t.cbd_congestion_fee, 0)
+        """
 
-        if available_surcharges:
-
-            surcharge_expression = " + ".join(
-                [
-                    f"COALESCE(t.{quote(c)}, 0)"
-                    for c in available_surcharges
-                ]
-            )
-
-        else:
-
-            surcharge_expression = "0"
+        # ------------------------------------------
+        # OVERALL REVENUE KPIs
+        # ------------------------------------------
 
         revenue = query_df(
             con,
             f"""
             SELECT
                 SUM(
-                    COALESCE(t.{quote(amount_col)}, 0)
+                    {revenue_including_expression}
                 ) AS revenue_including_surcharges,
 
                 SUM(
-                    COALESCE(t.{quote(amount_col)}, 0)
-                    - ({surcharge_expression})
+                    {revenue_excluding_expression}
                 ) AS revenue_excluding_surcharges
 
             FROM {quote(TRIP_TABLE)} t
@@ -733,13 +870,11 @@ elif page == "Revenue Analysis":
         if not revenue.empty:
 
             including = revenue.loc[
-                0,
-                "revenue_including_surcharges"
+                0, "revenue_including_surcharges"
             ]
 
             excluding = revenue.loc[
-                0,
-                "revenue_excluding_surcharges"
+                0, "revenue_excluding_surcharges"
             ]
 
             difference = including - excluding
@@ -761,19 +896,94 @@ elif page == "Revenue Analysis":
                 money(difference)
             )
 
-            st.dataframe(
-                revenue,
-                use_container_width=True
-            )
+        st.caption(
+            "CR-1 calculation: revenue excluding surcharges = "
+            "fare + tip. Revenue including surcharges = "
+            "fare + tip + tolls + applicable fees and surcharges. "
+            "NULL fee values are treated as zero."
+        )
 
-        st.warning(
-            "Verify the surcharge calculation against "
-            "docs/CR1_impact_estimate.md before using "
-            "these figures in the final report."
+        st.divider()
+
+        # ------------------------------------------
+        # MONTHLY REVENUE TREND
+        # ------------------------------------------
+
+        st.subheader("Monthly Revenue Trend")
+
+
+        monthly_revenue = query_df(
+            con,
+            f"""
+            SELECT
+                DATE_TRUNC(
+                    'month',
+                    t.tpep_pickup_datetime
+                ) AS month,
+
+                SUM(
+                    COALESCE(t.fare_amount, 0)
+                    + COALESCE(t.tip_amount, 0)
+                    + COALESCE(t.tolls_amount, 0)
+                    + COALESCE(t.extra, 0)
+                    + COALESCE(t.mta_tax, 0)
+                    + COALESCE(t.improvement_surcharge, 0)
+                    + COALESCE(t.congestion_surcharge, 0)
+                    + COALESCE(t.Airport_fee, 0)
+                    + COALESCE(t.cbd_congestion_fee, 0)
+                ) AS revenue_including_surcharges,
+
+                SUM(
+                    COALESCE(t.fare_amount, 0)
+                    + COALESCE(t.tip_amount, 0)
+                ) AS revenue_excluding_surcharges
+
+            FROM {quote(TRIP_TABLE)} t
+            {zone_join}
+
+            WHERE {where_sql}
+
+            GROUP BY 1
+            ORDER BY 1
+            """,
+            params
         )
 
 
-# --------------------------------------------------
+        if not monthly_revenue.empty:
+
+            st.line_chart(
+                monthly_revenue.set_index("month")[
+                    [
+                        "revenue_including_surcharges",
+                        "revenue_excluding_surcharges"
+                    ]
+                ]
+            )
+
+            st.caption(
+                "Monthly comparison of revenue including "
+                "and excluding tolls and surcharges, using "
+                "the CR-1 component-based calculation."
+            )
+
+            st.subheader("Monthly Revenue Breakdown")
+
+            st.dataframe(
+                monthly_revenue,
+                width="stretch",
+                hide_index=True
+            )
+
+        else:
+
+            st.info(
+                "No monthly revenue data available "
+                "for the selected filters."
+            )
+
+
+        # ------------------------------------------
 # DATA QUALITY
 # --------------------------------------------------
 
@@ -815,7 +1025,7 @@ elif page == "Data Quality":
 
                 st.dataframe(
                     data,
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True
                 )
 
