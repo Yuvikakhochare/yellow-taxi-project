@@ -4,7 +4,7 @@ import sys
 import duckdb
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = PROJECT_DIR / "data" / "yellow_taxi.duckdb"
+DB_PATH = PROJECT_DIR / "data" / "yellow_taxi_2025.duckdb"
 SQL_DIR = PROJECT_DIR / "sql"
 
 if len(sys.argv) < 2:
